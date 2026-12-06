@@ -1,5 +1,6 @@
 """Private image attachments for expense records."""
 import os
+from db_pages import all_rows
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import uuid4
@@ -128,7 +129,7 @@ def register_receipts(app, client_factory, supabase_url):
     @api.get("")
     def list_receipts():
         user = identity()
-        rows = db().table("expense_receipts").select("record_id").eq("user_id", user).execute().data or []
+        rows = all_rows(lambda: db().table("expense_receipts").select("record_id").eq("user_id", user), order_by="record_id")
         return jsonify(record_ids=[row["record_id"] for row in rows])
 
     @api.get("/<int:record_id>")
