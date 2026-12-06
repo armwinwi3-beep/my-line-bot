@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from flask_cors import CORS
 from auth import verify_user
 from db_pages import all_rows
+from debtor_people import rename_person, remove_person
 from debts import WRITE_OFF, check_repay_link, split_repayment
 from receipt_api import register_receipts
 from finance_api import register_finance
@@ -320,6 +321,32 @@ def api_add_debtor_person():
         return jsonify({'status': 'success', 'name': name})
     except Exception as e:
         print('API Debtor Person Error:', str(e))
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+@app.route('/api/debtor-people/rename', methods=['POST'])
+def api_rename_debtor_person():
+    data = request.get_json(silent=True) or {}
+    user_id = verify_user(request, data.get('user_id'))
+    try:
+        changed = rename_person(supabase, user_id, data.get('old_name'), data.get('new_name'))
+        return jsonify({'status': 'success', 'name': str(data.get('new_name') or '').strip(), 'changed': changed})
+    except ValueError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 400
+    except Exception as e:
+        print('API Rename Debtor Error:', str(e))
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+@app.route('/api/debtor-people/remove', methods=['POST'])
+def api_remove_debtor_person():
+    data = request.get_json(silent=True) or {}
+    user_id = verify_user(request, data.get('user_id'))
+    try:
+        remove_person(supabase, user_id, data.get('name'))
+        return jsonify({'status': 'success'})
+    except ValueError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 400
+    except Exception as e:
+        print('API Remove Debtor Error:', str(e))
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
 @app.route("/api/add", methods=["POST"])
