@@ -5,6 +5,7 @@ from flask import Flask, request, jsonify
 from datetime import datetime, timezone, timedelta
 from flask_cors import CORS
 from auth import verify_user
+from db_pages import all_rows
 from debts import WRITE_OFF, check_repay_link, split_repayment
 from receipt_api import register_receipts
 from finance_api import register_finance
@@ -145,8 +146,8 @@ def api_data():
     
     try:
         # ดึงข้อมูลจากตาราง transactions ใน Supabase
-        response = supabase.table("transactions").select("*").eq("user_id", user_id).execute()
-        rows = response.data or []
+        # อ่านเป็นหน้า ๆ: Supabase ส่งได้ครั้งละไม่เกิน 1,000 แถว ถ้าไม่แบ่งรายการใหม่ ๆ จะหายไป
+        rows = all_rows(lambda: supabase.table("transactions").select("*").eq("user_id", user_id))
         
         income_accounts_all = {}
         expense_accounts_all = {}
@@ -306,8 +307,8 @@ def api_add_debtor_person():
     if not name or len(name) > 120 or not user_id:
         return jsonify({'status': 'error', 'message': 'กรุณาระบุชื่อไม่เกิน 120 ตัวอักษร'}), 400
     try:
-        existing = supabase.table('transactions').select('category').eq('user_id', user_id).in_('type', ['บุคคลคนยืม', 'ให้ยืมเงิน', 'ได้คืนจากลูกหนี้', WRITE_OFF]).execute()
-        if any((row.get('category') or '').strip().casefold() == name.casefold() for row in (existing.data or [])):
+        existing = all_rows(lambda: supabase.table('transactions').select('id,category').eq('user_id', user_id).in_('type', ['บุคคลคนยืม', 'ให้ยืมเงิน', 'ได้คืนจากลูกหนี้', WRITE_OFF]))
+        if any((row.get('category') or '').strip().casefold() == name.casefold() for row in existing):
             return jsonify({'status': 'success', 'name': name})
         now = datetime.now(TH_TZ)
         supabase.table('transactions').insert({
