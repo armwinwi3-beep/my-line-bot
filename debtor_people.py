@@ -7,6 +7,8 @@ from db_pages import all_rows
 from debts import LEND, REPAY, WRITE_OFF
 
 PERSON = "บุคคลคนยืม"
+# Status on the placeholder row that hides a person from the debtor page.
+HIDDEN = "ซ่อน"
 PERSON_TYPES = [PERSON, LEND, REPAY, WRITE_OFF]
 MAX_NAME = 120
 
@@ -52,3 +54,24 @@ def remove_person(db, user_id, name):
     (db.table("transactions").delete().eq("user_id", user_id)
      .in_("id", [row["id"] for row in rows]).execute())
     return len(rows)
+
+
+def set_hidden(db, user_id, name, hidden, now_date, now_time):
+    """Hide or show a person. Their loans and repayments are kept as they are.
+
+    The flag lives on the person's placeholder row; one is added if missing.
+    """
+    name = _clean(name)
+    rows = _rows_for(db, user_id, name)
+    if not rows:
+        raise ValueError("ไม่พบชื่อนี้ในรายการคนยืม")
+    status = HIDDEN if hidden else "-"
+    placeholders = [row["id"] for row in rows if row.get("type") == PERSON]
+    if placeholders:
+        (db.table("transactions").update({"status": status})
+         .eq("user_id", user_id).in_("id", placeholders).execute())
+    else:
+        db.table("transactions").insert({
+            "user_id": user_id, "date": now_date, "time": now_time, "type": PERSON,
+            "amount": 0, "category": name, "account": "-", "note": "-", "status": status,
+        }).execute()

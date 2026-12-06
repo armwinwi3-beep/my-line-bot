@@ -169,7 +169,7 @@ class RoutesUseVerifyUserTest(unittest.TestCase):
             self.assertIn("verify_user", calls, node.name)
             source = ast.unparse(node)
             self.assertNotIn("'admin')", source, f"{node.name} still defaults to admin")
-        self.assertEqual(checked, 7)
+        self.assertEqual(checked, 8)
 
 
 if __name__ == "__main__":
