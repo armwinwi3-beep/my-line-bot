@@ -3,6 +3,8 @@ from decimal import Decimal, InvalidOperation
 
 LEND = "ให้ยืมเงิน"
 REPAY = "ได้คืนจากลูกหนี้"
+# Writing off a debt ("ไม่เอาคืนแล้ว") clears what is owed without any money coming back.
+WRITE_OFF = "ตัดหนี้สูญ"
 
 
 def _money(value):
@@ -19,7 +21,8 @@ def check_repay_link(db, user_id, repays_id, person, amount):
     """Return the loan id a repayment may be linked to, or raise ValueError.
 
     The loan must belong to this user and person, and the repayment may not be
-    more than what is still owed on that loan from earlier linked repayments.
+    more than what is still owed on that loan from earlier linked repayments
+    and write-offs.
     """
     try:
         loan_id = int(repays_id)
@@ -32,10 +35,10 @@ def check_repay_link(db, user_id, repays_id, person, amount):
     if str(loans[0].get("category") or "").strip() != str(person or "").strip():
         raise ValueError("รายการยืมที่เลือกเป็นของคนอื่น")
     linked = (db.table("transactions").select("amount")
-              .eq("user_id", user_id).eq("type", REPAY).eq("repays_id", loan_id).execute().data or [])
+              .eq("user_id", user_id).in_("type", [REPAY, WRITE_OFF]).eq("repays_id", loan_id).execute().data or [])
     remaining = abs(_money(loans[0]["amount"])) - sum(abs(_money(row["amount"])) for row in linked)
     if _money(amount) > remaining:
-        raise ValueError(f"ยอดคืนเกินยอดที่ค้างของรายการนี้ ({remaining:,.2f} บาท)")
+        raise ValueError(f"ยอดเกินยอดที่ค้างของรายการนี้ ({remaining:,.2f} บาท)")
     return loan_id
 
 

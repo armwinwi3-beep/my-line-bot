@@ -12,9 +12,12 @@ class Query:
     def select(self, *_): return self
     def limit(self, *_): return self
     def eq(self, key, value): self.filters.append((key, value)); return self
+    def in_(self, key, values): self.filters.append((key, tuple(values))); return self
 
     def execute(self):
-        return SimpleNamespace(data=[r for r in self.rows if all(r.get(k) == v for k, v in self.filters)])
+        def match(row, key, value):
+            return row.get(key) in value if isinstance(value, tuple) else row.get(key) == value
+        return SimpleNamespace(data=[r for r in self.rows if all(match(r, k, v) for k, v in self.filters)])
 
 
 class DB:
@@ -62,6 +65,19 @@ class CheckRepayLinkTest(unittest.TestCase):
 
 def more_rows():
     return rows() + [{"id": 6, "user_id": "U1", "type": "ให้ยืมเงิน", "category": "Dd", "amount": 250}]
+
+
+class WriteOffTest(unittest.TestCase):
+    def test_write_off_counts_against_what_is_owed(self):
+        data = rows() + [{"id": 7, "user_id": "U1", "type": "ตัดหนี้สูญ", "category": "Dd", "amount": 100, "repays_id": 1}]
+        self.assertEqual(check_repay_link(DB(data), "U1", 1, "Dd", 50), 1)
+        with self.assertRaisesRegex(ValueError, "50.00"):
+            check_repay_link(DB(data), "U1", 1, "Dd", 51)
+
+    def test_write_off_rows_cannot_be_picked_as_loans(self):
+        data = rows() + [{"id": 7, "user_id": "U1", "type": "ตัดหนี้สูญ", "category": "Dd", "amount": 100, "repays_id": 1}]
+        with self.assertRaisesRegex(ValueError, "ไม่พบ"):
+            check_repay_link(DB(data), "U1", 7, "Dd", 1)
 
 
 class SplitRepaymentTest(unittest.TestCase):
