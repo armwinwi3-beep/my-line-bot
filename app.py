@@ -5,7 +5,7 @@ from flask import Flask, request, jsonify
 from datetime import datetime, timezone, timedelta
 from flask_cors import CORS
 from auth import verify_user
-from debts import check_repay_link, split_repayment
+from debts import WRITE_OFF, check_repay_link, split_repayment
 from receipt_api import register_receipts
 from finance_api import register_finance
 from supabase import create_client, Client
@@ -169,7 +169,7 @@ def api_data():
                     continue
                 amt = float(str(row.get('amount', 0)).replace(',', ''))
                 record_type = row.get('type')
-                if record_type in ('ให้ยืมเงิน', 'ได้คืนจากลูกหนี้') and row.get('category'):
+                if record_type in ('ให้ยืมเงิน', 'ได้คืนจากลูกหนี้', WRITE_OFF) and row.get('category'):
                     debtor_people.add(row['category'].strip())
                 date_val = row.get('date') # เช่น "28/08/2026"
                 time_val = row.get('time') if row.get('time') else "-"
@@ -225,6 +225,9 @@ def api_data():
                         0.0,
                         debtors_all.get(cat, 0.0) - amt
                     )
+                elif record_type == WRITE_OFF:
+                    # ตัดหนี้ (ไม่เอาคืนแล้ว): ลดยอดค้างของคนยืม แต่ไม่มีเงินเข้าบัญชี
+                    debtors_all[cat] = max(0.0, debtors_all.get(cat, 0.0) - amt)
                     
                 if is_target_month:
                     if record_type in ["รายจ่าย", "ให้ยืมเงิน"] or (record_type == "รายจ่ายต้องชำระต่อเดือน" and status == "จ่ายแล้ว"):
@@ -303,7 +306,7 @@ def api_add_debtor_person():
     if not name or len(name) > 120 or not user_id:
         return jsonify({'status': 'error', 'message': 'กรุณาระบุชื่อไม่เกิน 120 ตัวอักษร'}), 400
     try:
-        existing = supabase.table('transactions').select('category').eq('user_id', user_id).in_('type', ['บุคคลคนยืม', 'ให้ยืมเงิน', 'ได้คืนจากลูกหนี้']).execute()
+        existing = supabase.table('transactions').select('category').eq('user_id', user_id).in_('type', ['บุคคลคนยืม', 'ให้ยืมเงิน', 'ได้คืนจากลูกหนี้', WRITE_OFF]).execute()
         if any((row.get('category') or '').strip().casefold() == name.casefold() for row in (existing.data or [])):
             return jsonify({'status': 'success', 'name': name})
         now = datetime.now(TH_TZ)
@@ -378,6 +381,19 @@ def api_add():
                 })
             if slip_reference:
                 entries[0]["slip_reference"] = slip_reference
+            inserted = supabase.table("transactions").insert(entries).execute().data or []
+        elif record_type == 'writeoff':
+            # ตัดหนี้: ต้องเลือกรายการยืมเสมอ แยกหนึ่งแถวต่อหนึ่งรายการยืม ไม่ผูกกับบัญชีใด
+            try:
+                parts = split_repayment(supabase, user_id, data.get('repays'), data.get('category'), amount)
+            except ValueError as error:
+                return jsonify({"status": "error", "message": str(error)}), 400
+            entries = [{
+                "user_id": user_id, "date": date_str, "time": time_str,
+                "type": WRITE_OFF, "amount": float(part), "category": data.get('category'),
+                "account": "-", "note": note if note and note != '-' else "ไม่เอาคืนแล้ว",
+                "status": "-", "repays_id": loan_id
+            } for loan_id, part in parts]
             inserted = supabase.table("transactions").insert(entries).execute().data or []
         # รองรับทั้งค่าที่ Frontend ใช้แบบอังกฤษ และค่าภาษาไทย
         # สำคัญ: "ได้คืนจากลูกหนี้" ต้องถูกบันทึกเป็นรายรับ/คืนหนี้
