@@ -6,7 +6,7 @@ from datetime import datetime, timezone, timedelta
 from flask_cors import CORS
 from auth import verify_user
 from db_pages import all_rows
-from debtor_people import rename_person, remove_person
+from debtor_people import HIDDEN, rename_person, remove_person, set_hidden
 from debts import WRITE_OFF, check_repay_link, split_repayment
 from receipt_api import register_receipts
 from finance_api import register_finance
@@ -157,6 +157,7 @@ def api_data():
         transfer_out_all = {}
         debtors_all = {}
         debtor_people = set()
+        hidden_debtors = set()
         
         total_expense = 0.0
         total_income = 0.0
@@ -168,6 +169,8 @@ def api_data():
                 if row.get('type') == 'บุคคลคนยืม':
                     if row.get('category'):
                         debtor_people.add(row['category'].strip())
+                        if row.get('status') == HIDDEN:
+                            hidden_debtors.add(row['category'].strip())
                     continue
                 amt = float(str(row.get('amount', 0)).replace(',', ''))
                 record_type = row.get('type')
@@ -291,7 +294,8 @@ def api_data():
             "total_balance": total_balance,
             "account_balances": balance_accounts,
             "debtors": debtors_all,
-            "debtor_people": sorted(debtor_people), 
+            "debtor_people": sorted(debtor_people),
+            "hidden_debtors": sorted(hidden_debtors), 
             "records": records
         })
     except Exception as e:
@@ -334,6 +338,21 @@ def api_rename_debtor_person():
         return jsonify({'status': 'error', 'message': str(error)}), 400
     except Exception as e:
         print('API Rename Debtor Error:', str(e))
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+@app.route('/api/debtor-people/hide', methods=['POST'])
+def api_hide_debtor_person():
+    data = request.get_json(silent=True) or {}
+    user_id = verify_user(request, data.get('user_id'))
+    try:
+        now = datetime.now(TH_TZ)
+        set_hidden(supabase, user_id, data.get('name'), bool(data.get('hidden', True)),
+                   now.strftime('%d/%m/%Y'), now.strftime('%H:%M:%S'))
+        return jsonify({'status': 'success'})
+    except ValueError as error:
+        return jsonify({'status': 'error', 'message': str(error)}), 400
+    except Exception as e:
+        print('API Hide Debtor Error:', str(e))
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
 @app.route('/api/debtor-people/remove', methods=['POST'])

@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from debtor_people import rename_person, remove_person
+from debtor_people import rename_person, remove_person, set_hidden
 
 
 class Query:
@@ -15,11 +15,15 @@ class Query:
     def in_(self, key, values): self.filters.append((key, lambda v, xs=tuple(values): v in xs)); return self
     def update(self, payload): self.action, self.payload = "update", payload; return self
     def delete(self): self.action = "delete"; return self
+    def insert(self, payload): self.action, self.payload = "insert", payload; return self
 
     def execute(self):
         hit = [r for r in self.db.rows if all(test(r.get(k)) for k, test in self.filters)]
         if self.action == "update":
             for row in hit: row.update(self.payload)
+        elif self.action == "insert":
+            self.db.rows.append(dict(self.payload, id=max(r["id"] for r in self.db.rows) + 1))
+            return SimpleNamespace(data=[self.db.rows[-1]])
         elif self.action == "delete":
             self.db.rows = [r for r in self.db.rows if r not in hit]
         else:
@@ -71,6 +75,26 @@ class RemoveTest(unittest.TestCase):
     def test_refuses_a_name_with_loans(self):
         with self.assertRaisesRegex(ValueError, "แก้ชื่อแทน"):
             remove_person(DB(rows()), "U1", "Dd")
+
+
+class HideTest(unittest.TestCase):
+    def test_hide_and_show_use_the_placeholder_row(self):
+        db = DB(rows())
+        set_hidden(db, "U1", "Dd", True, "06/12/2026", "10:00:00")
+        self.assertEqual(next(r for r in db.rows if r["id"] == 1)["status"], "ซ่อน")
+        self.assertEqual(len(db.rows), 7)  # nothing added or removed
+        set_hidden(db, "U1", "Dd", False, "06/12/2026", "10:00:00")
+        self.assertEqual(next(r for r in db.rows if r["id"] == 1)["status"], "-")
+
+    def test_adds_a_placeholder_when_there_is_none(self):
+        db = DB([{"id": 1, "user_id": "U1", "type": "ให้ยืมเงิน", "category": "ต้น"}])
+        set_hidden(db, "U1", "ต้น", True, "06/12/2026", "10:00:00")
+        added = db.rows[-1]
+        self.assertEqual((added["type"], added["category"], added["status"], added["amount"]), ("บุคคลคนยืม", "ต้น", "ซ่อน", 0))
+
+    def test_unknown_name(self):
+        with self.assertRaisesRegex(ValueError, "ไม่พบ"):
+            set_hidden(DB(rows()), "U1", "ไม่มี", True, "d", "t")
 
 
 if __name__ == "__main__":
