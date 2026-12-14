@@ -8,6 +8,7 @@ from uuid import UUID
 from datetime import datetime, timezone, timedelta
 from flask import Blueprint, jsonify, request
 from auth import verify_user
+from custom_categories import CUSTOM
 from finance_domain import budget, budget_usage, recurring, transaction, record_date
 
 
@@ -50,7 +51,7 @@ def register_finance(app, existing_client, client_factory, supabase_url):
     @api.get('/records')
     def history():
         user = identity()
-        records = sorted(rows(user), key=lambda row: (record_date(row), row.get('time') or '', str(row['id'])), reverse=True)
+        records = sorted((row for row in rows(user) if row.get('type') != CUSTOM), key=lambda row: (record_date(row), row.get('time') or '', str(row['id'])), reverse=True)
         return jsonify(records=records)
 
     @api.post('/record')

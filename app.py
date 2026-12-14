@@ -6,6 +6,7 @@ from datetime import datetime, timezone, timedelta
 from flask_cors import CORS
 from auth import verify_user
 from db_pages import all_rows
+from custom_categories import CUSTOM, add_custom, collect
 from debtor_people import HIDDEN, rename_person, remove_person, set_hidden
 from debts import WRITE_OFF, check_repay_link, split_repayment
 from receipt_api import register_receipts
@@ -158,6 +159,7 @@ def api_data():
         debtors_all = {}
         debtor_people = set()
         hidden_debtors = set()
+        custom_categories = collect(rows)
         
         total_expense = 0.0
         total_income = 0.0
@@ -171,6 +173,8 @@ def api_data():
                         debtor_people.add(row['category'].strip())
                         if row.get('status') == HIDDEN:
                             hidden_debtors.add(row['category'].strip())
+                    continue
+                if row.get('type') == CUSTOM:
                     continue
                 amt = float(str(row.get('amount', 0)).replace(',', ''))
                 record_type = row.get('type')
@@ -295,7 +299,8 @@ def api_data():
             "account_balances": balance_accounts,
             "debtors": debtors_all,
             "debtor_people": sorted(debtor_people),
-            "hidden_debtors": sorted(hidden_debtors), 
+            "hidden_debtors": sorted(hidden_debtors),
+            "custom_categories": custom_categories,
             "records": records
         })
     except Exception as e:
@@ -325,6 +330,19 @@ def api_add_debtor_person():
         return jsonify({'status': 'success', 'name': name})
     except Exception as e:
         print('API Debtor Person Error:', str(e))
+        return jsonify({'status': 'error', 'message': str(e)}), 500
+
+@app.route('/api/custom-categories', methods=['POST'])
+def api_add_custom_category():
+    data = request.get_json(silent=True) or {}
+    user_id = verify_user(request, data.get('user_id'))
+    try:
+        made = add_custom(supabase, user_id, data.get('kind'), data.get('name'), datetime.now(TH_TZ))
+        return jsonify({'status': 'success', **made})
+    except ValueError as e:
+        return jsonify({'status': 'error', 'message': str(e)}), 400
+    except Exception as e:
+        print('API Custom Category Error:', str(e))
         return jsonify({'status': 'error', 'message': str(e)}), 500
 
 @app.route('/api/debtor-people/rename', methods=['POST'])
