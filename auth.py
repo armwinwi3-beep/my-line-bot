@@ -3,6 +3,9 @@
 Rules:
 - A valid X-Admin-Pin header (matching the ADMIN_PIN env var) may act as any user_id.
   This is the owner key used by the web admin mode and the Scriptable scripts.
+- A valid X-Admin-Session token may do the same. The server signs one after a correct
+  PIN so a device can stay signed in without storing the PIN. Changing ADMIN_PIN
+  signs every device out.
 - Otherwise the caller must send "Authorization: Bearer <LIFF access token>" and the
   LINE profile behind that token must be the same user_id the request names.
 """
@@ -133,12 +136,50 @@ def _check_pin(request):
     raise PermissionError("PIN แอดมินไม่ถูกต้อง")
 
 
+SESSION_SECONDS = 30 * 24 * 60 * 60
+
+
+def _session_signature(expires):
+    """Sign with the PIN plus a server-only secret. The PIN alone is short enough to guess."""
+    pin = os.environ.get("ADMIN_PIN", "")
+    secret = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not pin or not secret:
+        return None
+    return hmac.new(secret.encode(), f"admin-session:{pin}:{expires}".encode(), hashlib.sha256).hexdigest()
+
+
+def new_admin_session(request):
+    """Return (token, expires) for a request carrying the correct PIN. Call verify_user first.
+
+    Only the PIN counts here: a LINE login or an older session cannot make a new session.
+    """
+    sent, pin = request.headers.get("X-Admin-Pin", ""), os.environ.get("ADMIN_PIN", "")
+    if not pin or not hmac.compare_digest(sent.encode(), pin.encode()):
+        raise PermissionError("กรุณาใส่ PIN แอดมิน")
+    expires = int(time.time()) + SESSION_SECONDS
+    signature = _session_signature(expires)
+    return (f"{expires}.{signature}", expires) if signature else (None, None)
+
+
+def _check_session(request):
+    """Return True for a valid session, False when none was sent, raise on a bad or expired one."""
+    sent = request.headers.get("X-Admin-Session", "")
+    if not sent:
+        return False
+    expires, _, signature = sent.partition(".")
+    if expires.isascii() and expires.isdigit() and len(expires) <= 12 and int(expires) > time.time():
+        expected = _session_signature(expires)
+        if expected and hmac.compare_digest(signature.encode(), expected.encode()):
+            return True
+    raise PermissionError("หมดเวลาจำเครื่องนี้แล้ว กรุณาใส่ PIN อีกครั้ง")
+
+
 def verify_user(request, user_id):
     """Return user_id if the caller may act as it, otherwise raise PermissionError."""
     if not isinstance(user_id, str) or not user_id.strip():
         raise PermissionError("กรุณาเข้าสู่ระบบก่อน")
     user_id = user_id.strip()
-    if _check_pin(request):
+    if _check_pin(request) or _check_session(request):
         return user_id
     if user_id == "admin":
         raise PermissionError("กรุณาเข้าสู่ระบบแอดมินอีกครั้ง")

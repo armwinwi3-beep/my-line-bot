@@ -114,6 +114,70 @@ class VerifyUserTest(unittest.TestCase):
             self.assertEqual(self.get("Uabc", {"Authorization": "Bearer t"}).status_code, 401)
 
 
+class AdminSessionTest(unittest.TestCase):
+    def setUp(self):
+        auth._failures.clear()
+        env = mock.patch.dict(os.environ, {"ADMIN_PIN": "1234", "SUPABASE_SERVICE_ROLE_KEY": "server-secret"})
+        env.start()
+        self.addCleanup(env.stop)
+        store = mock.patch.object(auth, "_pin_store", return_value=None)
+        self.store = store.start()
+        self.addCleanup(store.stop)
+        app = make_app()
+
+        @app.post("/session")
+        def session():
+            auth.verify_user(request, request.args.get("user_id"))
+            return jsonify(session=auth.new_admin_session(request)[0])
+
+        self.client = app.test_client()
+
+    def login(self):
+        return self.client.post("/session?user_id=admin", headers={"X-Admin-Pin": "1234"}).json["session"]
+
+    def status(self, token, user="admin", **extra):
+        return self.client.get(f"/who?user_id={user}", headers={"X-Admin-Session": token, **extra}).status_code
+
+    def test_session_works_without_pin_or_database(self):
+        token = self.login()
+        self.store.reset_mock()
+        self.assertEqual(self.status(token), 200)
+        self.assertEqual(self.status(token, "Uabc"), 200)
+        self.store.assert_not_called()
+
+    def test_tampered_or_malformed_session_is_rejected(self):
+        expires, signature = self.login().split(".")
+        for bad in (f"{int(expires) + 1}.{signature}", f"{expires}.", expires, "x.y", "." + signature, f"{expires}.0"):
+            self.assertEqual(self.status(bad), 401, bad)
+
+    def test_session_expires(self):
+        token = self.login()
+        later = auth.time.time() + auth.SESSION_SECONDS + 1
+        with mock.patch.object(auth.time, "time", return_value=later):
+            self.assertEqual(self.status(token), 401)
+
+    def test_changing_pin_signs_devices_out(self):
+        token = self.login()
+        with mock.patch.dict(os.environ, {"ADMIN_PIN": "9999"}):
+            self.assertEqual(self.status(token), 401)
+
+    def test_session_does_not_excuse_a_wrong_pin(self):
+        self.assertEqual(self.status(self.login(), **{"X-Admin-Pin": "0000"}), 401)
+
+    def test_only_the_pin_can_create_a_session(self):
+        res = self.client.post("/session?user_id=admin", headers={"X-Admin-Session": self.login()})
+        self.assertEqual(res.status_code, 401)
+        with line_profile("Uabc"):
+            res = self.client.post("/session?user_id=Uabc", headers={"Authorization": "Bearer t"})
+        self.assertEqual(res.status_code, 401)
+
+    def test_no_server_secret_means_no_session(self):
+        token = self.login()
+        with mock.patch.dict(os.environ, {"SUPABASE_SERVICE_ROLE_KEY": ""}):
+            self.assertIsNone(self.login())
+            self.assertEqual(self.status(token), 401)
+
+
 class FakeTable:
     def __init__(self, rows): self.rows, self.filters, self.op = rows, {}, "select"
     def select(self, *_): return self
@@ -169,7 +233,7 @@ class RoutesUseVerifyUserTest(unittest.TestCase):
             self.assertIn("verify_user", calls, node.name)
             source = ast.unparse(node)
             self.assertNotIn("'admin')", source, f"{node.name} still defaults to admin")
-        self.assertEqual(checked, 8)
+        self.assertEqual(checked, 10)
 
 
 if __name__ == "__main__":
