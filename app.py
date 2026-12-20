@@ -4,7 +4,7 @@ from decimal import Decimal, InvalidOperation
 from flask import Flask, request, jsonify
 from datetime import datetime, timezone, timedelta
 from flask_cors import CORS
-from auth import verify_user
+from auth import new_admin_session, verify_user
 from db_pages import all_rows
 from custom_categories import CUSTOM, add_custom, collect
 from debtor_people import HIDDEN, rename_person, remove_person, set_hidden
@@ -139,6 +139,16 @@ def handle_image_message(event):
 @app.route("/")
 def home():
     return "Bot is awake and connected to Supabase!", 200
+
+# 🔐 จำเครื่องแอดมิน: ใส่ PIN ถูกแล้วออกโทเคนให้ใช้แทน PIN ในครั้งต่อไป
+@app.route("/api/admin/session", methods=["POST"])
+def api_admin_session():
+    data = request.get_json(silent=True) or {}
+    verify_user(request, data.get('user_id'))
+    token, expires = new_admin_session(request)
+    if not token:
+        return jsonify({"status": "error", "message": "เซิร์ฟเวอร์ยังไม่รองรับการจำเครื่อง"}), 503
+    return jsonify({"status": "success", "session": token, "expires": expires})
 
 # 📊 API ดึงข้อมูลรายรับ-รายจ่าย (แยกตาม user_id และเดือน)
 @app.route("/api/data", methods=["GET"])
