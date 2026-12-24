@@ -14,9 +14,9 @@ from finance_api import register_finance
 from supabase import create_client, Client
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
-from linebot.models import MessageEvent, TextMessage, TextSendMessage, ImageMessage
+from linebot.models import MessageEvent, PostbackEvent, TextMessage, TextSendMessage, FlexSendMessage, ImageMessage
+from slip_bot import SlipBot, SlipError, read_slipok
 
-import tempfile
 import requests
 app = Flask(__name__)
 CORS(app)
@@ -32,7 +32,7 @@ line_bot_api = LineBotApi(LINE_CHANNEL_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 register_finance(app, supabase, create_client, SUPABASE_URL)
-cleanup_receipt = register_receipts(app, create_client, SUPABASE_URL)
+cleanup_receipt, attach_receipt = register_receipts(app, create_client, SUPABASE_URL)
 
 
 TH_TZ = timezone(timedelta(hours=7))
@@ -56,85 +56,62 @@ def callback():
 @handler.add(MessageEvent, message=TextMessage)
 def handle_text_message(event):
     text = event.message.text
-    # สามารถทำเมนูหรือคำสั่งพิมพ์ผ่านแชทได้ตรงนี้# 🧾 ฟังก์ชันรับรูปภาพ (สลิป) และส่งให้ SlipOK ตรวจสอบ
-# 🧾 ฟังก์ชันรับรูปภาพ (สลิป) และส่งให้ SlipOK ตรวจสอบ
-# 🧾 ฟังก์ชันรับรูปภาพ (สลิป) และส่งให้ SlipOK ตรวจสอบ
+    # สามารถทำเมนูหรือคำสั่งพิมพ์ผ่านแชทได้ตรงนี้
+
+
+# 🧾 รับรูปสลิปในแชท ตรวจกับ SlipOK แล้วบันทึกเข้าบัญชีของ LINE ที่ส่ง (ตรรกะอยู่ใน slip_bot.py)
+SLIPOK_URL = "https://api.slipok.com/api/line/apikey/72439"
+
+
+def check_slip(image_bytes):
+    try:
+        response = requests.post(SLIPOK_URL, headers={"x-authorization": SLIPOK_API_KEY},
+                                 files={"files": ("slip.jpg", image_bytes, "image/jpeg")}, timeout=25)
+        body = response.json()
+    except (requests.RequestException, ValueError) as error:
+        print("SlipOK request failed:", type(error).__name__)
+        raise SlipError("ติดต่อระบบตรวจสลิปไม่ได้ กรุณาลองใหม่")
+    if not (isinstance(body, dict) and body.get("success")):
+        print("SlipOK refused:", response.status_code, body.get("code") if isinstance(body, dict) else None)
+    return read_slipok(body)
+
+
+slip_bot = SlipBot(supabase, check_slip, lambda message_id: line_bot_api.get_message_content(message_id).content,
+                   attach_receipt, cleanup_receipt, lambda: datetime.now(TH_TZ))
+
+
+def answer_slip(event, action, value):
+    # ในกลุ่มไม่ตอบ: ยอดเงินของแต่ละคนไม่ควรไปโผล่ให้คนอื่นเห็น
+    if event.source.type != "user":
+        return
+    try:
+        message = action(event.source.user_id, value)
+    except SlipError as error:
+        message = {"text": f"❌ {error}"}
+    except Exception as error:
+        print("Slip Error:", type(error).__name__, error)
+        message = {"text": "❌ ระบบขัดข้อง กรุณาเช็กในเว็บก่อนส่งใหม่"}
+    if not message:
+        return
+    if "bubble" in message:
+        reply = FlexSendMessage(alt_text=message["alt"], contents=message["bubble"])
+    else:
+        reply = TextSendMessage(text=message["text"])
+    try:
+        line_bot_api.reply_message(event.reply_token, reply)
+    except Exception as error:
+        print("LINE reply failed:", type(error).__name__, error)
+
+
 @handler.add(MessageEvent, message=ImageMessage)
 def handle_image_message(event):
-    message_id = event.message.id
-    user_id = event.source.user_id 
-    
-    try:
-        # 1. ดึงไฟล์รูปภาพสลิปแบบปลอดภัย
-        message_content = line_bot_api.get_message_content(message_id)
-        image_bytes = b""
-        for chunk in message_content.iter_content():
-            image_bytes += chunk
+    answer_slip(event, slip_bot.on_image, event.message.id)
 
-        # 2. ตั้งค่า SlipOK
-        SLIPOK_BRANCH_ID = "72439" 
-        slipok_url = f"https://api.slipok.com/api/line/apikey/{SLIPOK_BRANCH_ID}"
-        headers = {
-            'x-authorization': SLIPOK_API_KEY
-        }
-        files = {
-            'files': ('slip.jpg', image_bytes, 'image/jpeg')
-        }
-        
-        response = requests.post(slipok_url, headers=headers, files=files)
-        
-        if response.status_code != 200:
-            print(f"SlipOK Error API: {response.text}")
-            line_bot_api.reply_message(
-                event.reply_token,
-                TextSendMessage(text=f"❌ SlipOK ขัดข้อง (Code: {response.status_code})")
-            )
-            return
 
-        result = response.json()
+@handler.add(PostbackEvent)
+def handle_postback(event):
+    answer_slip(event, slip_bot.on_postback, event.postback.data)
 
-        # 3. ตรวจสอบผลลัพธ์
-        if result.get('success'):
-            data = result.get('data', {})
-            raw_amount = data.get('amount', 0)
-            
-            # 🛡️ บังคับให้จำนวนเงินเป็นบวกเสมอ (ป้องกันติดลบ)
-            amount = abs(float(raw_amount))
-            
-            receiver_name = data.get('receiver', {}).get('displayName', 'ไม่ทราบชื่อ')
-            
-            # 💡 กำหนดบัญชีเริ่มต้นอัตโนมัติเมื่อโยนสลิป (เช่น "กสิกร" เพื่อให้หักจากยอดเงินคงเหลือทันที)
-            default_account = "กสิกร" 
-            
-            # บันทึกลง Supabase
-            now = datetime.now(TH_TZ)
-            date_str = now.strftime("%d/%m/%Y")
-            time_str = now.strftime("%H:%M:%S")
-
-            supabase.table("transactions").insert({
-                "user_id": user_id, 
-                "date": date_str, 
-                "time": time_str,
-                "type": "รายจ่าย", 
-                "amount": amount, 
-                "category": "โอนเงิน",
-                "account": default_account, # บันทึกหักออกจากบัญชีนี้ทันที
-                "note": f"โอนให้ {receiver_name} (สลิป)", 
-                "status": "จ่ายแล้ว"
-            }).execute()
-
-            reply_text = f"✅ ตรวจสอบสลิปสำเร็จ!\nโอนให้: {receiver_name}\nยอดเงิน: {amount:,.2f} บาท\n🏦 หักจากบัญชี: {default_account}\nบันทึกลงบัญชีเรียบร้อยครับ"
-        else:
-            reply_text = "❌ ไม่สามารถอ่านข้อมูลจากสลิปนี้ได้ครับ หรือไม่ใช่สลิปโอนเงิน"
-
-        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply_text))
-
-    except Exception as e:
-        print("Slip Error Detail:", e)
-        line_bot_api.reply_message(
-            event.reply_token,
-            TextSendMessage(text=f"❌ ระบบขัดข้อง: {str(e)}")
-        )
 
 @app.route("/")
 def home():

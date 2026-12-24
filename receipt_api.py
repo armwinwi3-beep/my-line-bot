@@ -13,6 +13,7 @@ from auth import verify_user
 
 BUCKET = "expense-receipts"
 MAX_IMAGE_BYTES = 4 * 1024 * 1024  # Vercel request bodies are capped at 4.5 MB
+MAX_STORED_BYTES = 5 * 1024 * 1024  # the bucket's own limit
 IMAGE_SIGNATURES = {
     "image/jpeg": (".jpg", lambda data: data.startswith(b"\xff\xd8\xff")),
     "image/png": (".png", lambda data: data.startswith(b"\x89PNG\r\n\x1a\n")),
@@ -107,7 +108,10 @@ def register_receipts(app, client_factory, supabase_url):
         owned = db().table("transactions").select("id").eq("id", record_id).eq("user_id", user).execute().data or []
         if not owned:
             return jsonify(status="error", message="ไม่พบรายการของบัญชีนี้"), 404
-        image_bytes, mime_type, extension = read_receipt_image(request.files.get("receipt"))
+        store_image(user, record_id, *read_receipt_image(request.files.get("receipt")))
+        return jsonify(status="success")
+
+    def store_image(user, record_id, image_bytes, mime_type, extension):
         existing = db().table("expense_receipts").select("object_path").eq("record_id", record_id).eq("user_id", user).execute().data or []
         path = f"{uuid4().hex}{extension}"
         storage = db().storage.from_(BUCKET)
@@ -124,7 +128,6 @@ def register_receipts(app, client_factory, supabase_url):
                 storage.remove([existing[0]["object_path"]])
             except Exception as cleanup_error:
                 app.logger.warning("Old receipt cleanup failed: %s", type(cleanup_error).__name__)
-        return jsonify(status="success")
 
     @api.get("")
     def list_receipts():
@@ -159,5 +162,14 @@ def register_receipts(app, client_factory, supabase_url):
             db().storage.from_(BUCKET).remove([rows[0]["object_path"]])
             db().table("expense_receipts").delete().eq("record_id", record_id).eq("user_id", user).execute()
 
-    return cleanup
+    def attach_bytes(user, record_id, image_bytes):
+        """Attach an image the server already holds (a slip from the LINE chat)."""
+        if len(image_bytes) > MAX_STORED_BYTES:
+            raise ValueError("รูปหลักฐานใหญ่เกินไป")
+        for mime_type, (extension, valid_signature) in IMAGE_SIGNATURES.items():
+            if valid_signature(image_bytes):
+                return store_image(user, record_id, image_bytes, mime_type, extension)
+        raise ValueError("ไฟล์รูปไม่ถูกต้อง")
+
+    return cleanup, attach_bytes
 
