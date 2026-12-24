@@ -1,4 +1,4 @@
-"""Save a transfer slip sent in the LINE chat as an expense of that LINE user.
+"""Save what a LINE user sends in the chat (a slip picture or a typed line) to their own ledger.
 
 Nothing here touches the LINE SDK, SlipOK or storage directly; app.py passes those in.
 Replies are plain dicts: {"text": ...} or {"alt": ..., "bubble": <Flex bubble>}.
@@ -12,11 +12,16 @@ import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from chat_text import parse_entry
 from custom_categories import collect, CUSTOM
 from db_pages import all_rows
+from summary import summarize
 
 ACCOUNTS = ("กสิกร", "กรุงไทย", "TrueMoney", "ShopeeWallet", "เงินสด")
 CATEGORIES = ("อาหาร", "เดินทาง", "BTS", "ช้อปปิ้ง", "ทั่วไป")
+INCOME_CATEGORIES = ("เงินเดือน", "จากพ่อ", "จากแม่", "อื่นๆ")
+BALANCE_WORDS = ("ยอด", "ยอดเงิน", "ยอดคงเหลือ", "สรุป")
+TEXT_REF = "LINEMSG"  # slip_reference of a typed entry, so a redelivered message is saved once
 DEFAULT_CATEGORY = "โอนเงิน"
 NOTE_END = " (สลิป)"
 MAX_CHOICES = 20
@@ -123,6 +128,27 @@ class SlipBot:
             f"{Decimal(amount):,.2f} บาท หักจากบัญชีไหน?", f"โอนให้ {name}", "ยังไม่ได้บันทึก แตะเลือกบัญชีก่อน",
         ], [_button(a, "new", message_id, ref, when, amount, name, a) for a in accounts])
 
+    def on_text(self, user, message):
+        message_id, text = message
+        if text.strip() in BALANCE_WORDS:
+            return self._balance(user)
+        custom = self._custom(user)
+        entry, hint = parse_entry(text, self._merge(ACCOUNTS, custom["account"]),
+                                  self._merge(CATEGORIES, custom["expense"]),
+                                  self._merge(INCOME_CATEGORIES, custom["income"]))
+        if hint:
+            return {"text": hint}
+        ref = f"{TEXT_REF}{message_id}"
+        existing = self._find(user, "slip_reference", ref)
+        if existing:
+            return self._duplicate(existing)
+        now = self.now()
+        row, duplicate = self._insert({
+            "user_id": user, "date": now.strftime("%d/%m/%Y"), "time": now.strftime("%H:%M:%S"),
+            **entry, "status": "จ่ายแล้ว", "slip_reference": ref,
+        })
+        return self._duplicate(row) if duplicate else self._record_card("✅ บันทึกแล้ว", row)
+
     def on_postback(self, user, data):
         try:
             action, *args = json.loads(data)
@@ -165,18 +191,13 @@ class SlipBot:
 
     def _save(self, user, ref, when, amount, name, account, image):
         moment = datetime.strptime(when, "%Y%m%d%H%M%S")
-        try:
-            row = self.db.table("transactions").insert({
-                "user_id": user, "date": moment.strftime("%d/%m/%Y"), "time": moment.strftime("%H:%M:%S"),
-                "type": "รายจ่าย", "amount": amount, "category": DEFAULT_CATEGORY, "account": account,
-                "note": f"โอนให้ {name}{NOTE_END}", "status": "จ่ายแล้ว", "slip_reference": ref,
-            }).execute().data[0]
-        except Exception:
-            # The unique index refuses a second copy when LINE delivers the same slip twice at once.
-            existing = self._find(user, "slip_reference", ref)
-            if existing:
-                return self._duplicate(existing)
-            raise
+        row, duplicate = self._insert({
+            "user_id": user, "date": moment.strftime("%d/%m/%Y"), "time": moment.strftime("%H:%M:%S"),
+            "type": "รายจ่าย", "amount": amount, "category": DEFAULT_CATEGORY, "account": account,
+            "note": f"โอนให้ {name}{NOTE_END}", "status": "จ่ายแล้ว", "slip_reference": ref,
+        })
+        if duplicate:
+            return self._duplicate(row)
         warning = None
         try:
             if image is None:
@@ -187,18 +208,46 @@ class SlipBot:
             warning = "⚠️ บันทึกยอดแล้ว แต่แนบรูปสลิปไม่สำเร็จ"
         return self._record_card("✅ บันทึกแล้ว", row, warning)
 
+    def _insert(self, values):
+        """Return (row, False), or (the row already there, True)."""
+        try:
+            return self.db.table("transactions").insert(values).execute().data[0], False
+        except Exception:
+            # The unique index refuses a second copy when LINE delivers the same message twice at once.
+            existing = self._find(values["user_id"], "slip_reference", values["slip_reference"])
+            if existing:
+                return existing, True
+            raise
+
+    def _balance(self, user):
+        rows = all_rows(lambda: self.db.table("transactions").select("*").eq("user_id", user))
+        result = summarize(rows, self.now().strftime("%m/%y"))
+        balances = result["account_balances"]
+        if not balances:
+            return {"text": "ยังไม่มีรายการ ลองพิมพ์ ข้าว 50 หรือส่งรูปสลิปมาได้เลย"}
+        lines = ["💰 ยอดคงเหลือ"] + [f"{name}: {balances[name]:,.2f}" for name in sorted(balances)]
+        lines += [f"รวม: {result['total_balance']:,.2f}", "",
+                  f"รายรับเดือนนี้: {result['total_income']:,.2f}", f"รายจ่ายเดือนนี้: {result['total_expense']:,.2f}"]
+        return {"text": "\n".join(lines)[:5000]}
+
     # --- buttons ----------------------------------------------------------
 
     def _pick_account(self, user, record_id):
-        return self._picker(user, record_id, "เลือกบัญชีที่หักเงิน", "account", ACCOUNTS, "account")
+        return self._picker(user, record_id, "เลือกบัญชี", "account")
 
     def _pick_category(self, user, record_id):
-        return self._picker(user, record_id, "เลือกหมวดรายจ่าย", "category", CATEGORIES, "expense")
+        return self._picker(user, record_id, "เลือกหมวด", "category")
 
-    def _picker(self, user, record_id, title, action, base, kind):
+    def _picker(self, user, record_id, title, action):
         row = self._find(user, "id", record_id)
         if not row:
             return self._missing()
+        if action == "account":
+            base, kind = ACCOUNTS, "account"
+        elif row.get("type") == "รายรับ":
+            base, kind = INCOME_CATEGORIES, "income"
+        else:
+            base, kind = CATEGORIES, "expense"
         return _card(title, [title, f"รายการ {float(row['amount']):,.2f} บาท"],
                      [_button(name, action, record_id, name) for name in self._choices(user, base, kind)])
 
@@ -222,7 +271,8 @@ class SlipBot:
             self.cleanup(user, record_id)
         except Exception as error:
             print("Slip image cleanup failed:", type(error).__name__)
-        return {"text": f"🗑️ ยกเลิกรายการ {float(row['amount']):,.2f} บาทแล้ว ถ้าต้องการบันทึกอีกครั้ง ส่งสลิปเดิมมาได้เลย"}
+        again = "" if self._typed(row) else " ถ้าต้องการบันทึกอีกครั้ง ส่งสลิปเดิมมาได้เลย"
+        return {"text": f"🗑️ ยกเลิกรายการ {float(row['amount']):,.2f} บาทแล้ว{again}"}
 
     # --- helpers ----------------------------------------------------------
 
@@ -230,26 +280,35 @@ class SlipBot:
         rows = self.db.table("transactions").select("*").eq("user_id", user).eq(column, value).execute().data or []
         return rows[0] if rows else None
 
-    def _choices(self, user, base, kind):
-        rows = all_rows(lambda: self.db.table("transactions").select("id,type,category,status")
-                        .eq("user_id", user).eq("type", CUSTOM))
+    def _custom(self, user):
+        return collect(all_rows(lambda: self.db.table("transactions").select("id,type,category,status")
+                                .eq("user_id", user).eq("type", CUSTOM)))
+
+    def _merge(self, base, items):
         names = list(base)
-        for item in collect(rows)[kind]:
+        for item in items:
             if item["name"].casefold() not in {n.casefold() for n in names}:
                 names.append(item["name"])
-        return names[:MAX_CHOICES]
+        return names
+
+    def _choices(self, user, base, kind):
+        return self._merge(base, self._custom(user)[kind])[:MAX_CHOICES]
+
+    def _typed(self, row):
+        return str(row.get("slip_reference") or "").startswith(TEXT_REF)
 
     def _duplicate(self, row):
-        return self._record_card("สลิปนี้เคยบันทึกแล้ว", row)
+        return self._record_card("เคยบันทึกแล้ว" if self._typed(row) else "สลิปนี้เคยบันทึกแล้ว", row)
 
     def _missing(self):
         return {"text": "ไม่พบรายการนี้ อาจถูกลบไปแล้ว"}
 
     def _record_card(self, title, row, warning=None):
-        heading = f"{title} {float(row['amount']):,.2f} บาท"
+        income = "รายรับ " if row.get("type") == "รายรับ" else ""
+        heading = f"{title} {income}{float(row['amount']):,.2f} บาท"
         lines = [heading, str(row.get("note") or "-").removesuffix(NOTE_END),
                  f"วันที่ {row.get('date')} {str(row.get('time') or '')[:5]}",
-                 f"หักจาก: {row.get('account') or '-'}", f"หมวด: {row.get('category') or '-'}"]
+                 f"{'เข้าบัญชี' if row.get('type') == 'รายรับ' else 'หักจาก'}: {row.get('account') or '-'}", f"หมวด: {row.get('category') or '-'}"]
         if warning:
             lines.append(warning)
         return _card(heading, lines, [
