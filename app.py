@@ -11,6 +11,7 @@ from debtor_people import rename_person, remove_person, set_hidden
 from debts import WRITE_OFF, check_repay_link, split_repayment
 from receipt_api import register_receipts
 from finance_api import register_finance
+from finance_domain import optional_date
 from supabase import create_client, Client
 from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
@@ -335,6 +336,12 @@ def api_add():
             }
             if slip_reference:
                 entry["slip_reference"] = slip_reference
+            # วันที่ต้องจ่าย (ไม่บังคับ) มีเฉพาะบิล
+            if entry["type"] == "รายจ่ายต้องชำระต่อเดือน" and data.get('due_date'):
+                try:
+                    entry["due_date"] = optional_date(data['due_date'])
+                except ValueError as error:
+                    return jsonify({"status": "error", "message": str(error)}), 400
             inserted = supabase.table("transactions").insert(entry).execute().data or []
             
         return jsonify({"status": "success", "id": inserted[0]["id"] if inserted else None})
@@ -387,6 +394,11 @@ def api_update():
             if 'account' in data: update_data['account'] = data['account']
             if 'amount' in data: update_data['amount'] = data['amount']
             if 'note' in data: update_data['note'] = data['note']
+            if 'due_date' in data:
+                try:
+                    update_data['due_date'] = optional_date(data['due_date'])
+                except ValueError as error:
+                    return jsonify({"status": "error", "message": str(error)}), 400
             
             # อัปเดตลง Supabase
             supabase.table("transactions").update(update_data).eq("id", record_id).eq("user_id", user_id).execute()
