@@ -30,6 +30,11 @@ def iso_date(value):
         raise ValueError('วันที่ไม่ถูกต้อง')
 
 
+def optional_date(value):
+    """None or '' means no date; anything else must be a real YYYY-MM-DD date."""
+    return None if value in (None, '') else iso_date(value).isoformat()
+
+
 def transaction(data):
     kind = data.get('type')
     if kind not in TYPES:

@@ -108,7 +108,8 @@ def summarize(rows, month_str):
                     "category": cat,
                     "account": account,
                     "note": note,
-                    "status": status
+                    "status": status,
+                    "due_date": row.get('due_date')
                 })
             else:
                 # ดึงบิลค้างชำระข้ามเดือน
@@ -122,7 +123,8 @@ def summarize(rows, month_str):
                         "category": cat,
                         "account": account,
                         "note": f"ยกยอดมา " + (note if note != "-" else ""),
-                        "status": "ยังไม่จ่าย"
+                        "status": "ยังไม่จ่าย",
+                        "due_date": row.get('due_date')
                     })
         except Exception as ex:
             print("Row Parse Error:", ex)
